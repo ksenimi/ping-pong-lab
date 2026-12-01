@@ -3,11 +3,14 @@ import argparse
 import logging
 import socket
 import threading
+import string
 
 from protocol import FrameError, encode_message, read_message
 
 logger = logging.getLogger(__name__)
-
+def is_ping(message):
+    text = message.lower().strip(string.whitespace + string.punctuation + "…—–«»")
+    return text in ("ping", "пинг")
 
 def handle_client(connection, address):
     logger.info('%s: клиент подключился', address)
@@ -25,7 +28,7 @@ def handle_client(connection, address):
                     continue
                 if message is None:
                     break
-                response = 'pong' if message.strip().lower() == 'ping' else 'error: expected ping'
+                response = 'pong' if is_ping(message) else 'error: expected ping'
                 connection.sendall(encode_message(response))
                 logger.info('%s: %r -> %s', address, message, response)
     except OSError as exc:
