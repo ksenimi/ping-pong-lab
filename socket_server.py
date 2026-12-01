@@ -25,7 +25,7 @@ def handle_client(connection, address):
                     continue
                 if message is None:
                     break
-                response = 'pong' if message == 'ping' else 'error: expected ping'
+                response = 'pong' if message.strip().lower() == 'ping' else 'error: expected ping'
                 connection.sendall(encode_message(response))
                 logger.info('%s: %r -> %s', address, message, response)
     except OSError as exc:
