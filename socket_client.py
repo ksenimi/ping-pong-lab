@@ -1,16 +1,37 @@
 """Интерактивный TCP-клиент ping/pong."""
 import argparse
-from contextlib import ExitStack
+from io import BytesIO
 import math
 import socket
 import sys
+import time
 
-from protocol import FrameError, encode_message, read_message
+from protocol import MAX_FRAME_BYTES, FrameError, encode_message, read_message
+
+
+def receive_reply(sock, timeout):
+    """Один срок на весь ответ, даже если байты приходят по частям."""
+    deadline = time.monotonic() + timeout
+    frame = bytearray()
+    while b"\n" not in frame and len(frame) <= MAX_FRAME_BYTES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise socket.timeout()
+        sock.settimeout(remaining)
+        chunk = sock.recv(MAX_FRAME_BYTES + 1 - len(frame))
+        if not chunk:
+            break
+        frame.extend(chunk)
+
+    reply = read_message(BytesIO(frame))
+    if reply is None:
+        raise ConnectionError("сервер закрыл соединение без ответа")
+    return reply
 
 
 def run_client(host, port, timeout):
-    with ExitStack() as connection:
-        sock = None
+    sock = None
+    try:
         while True:
             try:
                 text = input("> " if sys.stdin.isatty() else "")
@@ -19,30 +40,43 @@ def run_client(host, port, timeout):
             if text == "/quit":
                 return
 
-            try:
-                frame = encode_message(text)
-            except (FrameError, ValueError) as exc:
-                print(f"Ошибка ввода: {exc}. Введите другую строку.", file=sys.stderr)
-                continue
-
+            stage = "подключение к серверу"
             try:
                 if sock is None:
-                    sock = connection.enter_context(
-                        socket.create_connection((host, port), timeout=timeout)
-                    )
-                    reader = connection.enter_context(sock.makefile("rb"))
+                    sock = socket.create_connection((host, port), timeout=timeout)
+
+                try:
+                    frame = encode_message(text)
+                except ValueError as exc:
+                    print(f"Ошибка ввода: {exc}", file=sys.stderr, flush=True)
+                    continue
+
+                stage = "отправка запроса"
+                sock.settimeout(timeout)
                 sock.sendall(frame)
-                reply = read_message(reader)
-                if reply is None:
-                    raise ConnectionError("сервер закрыл соединение")
+                stage = "ожидание ответа"
+                reply = receive_reply(sock, timeout)
             except (OSError, FrameError, UnicodeError) as exc:
-                connection.close()
-                sock = None
-                reason = "истёк тайм-аут" if isinstance(exc, socket.timeout) else str(exc)
-                print(f"Ошибка обмена: {reason}. Следующий ввод откроет новое соединение.",
-                      file=sys.stderr)
+                if sock is not None:
+                    sock.close()
+                    sock = None
+                if isinstance(exc, socket.timeout):
+                    if stage == "ожидание ответа":
+                        reason = f"сервер не прислал полный ответ за {timeout:g} с"
+                    else:
+                        reason = f"истёк тайм-аут ({timeout:g} с)"
+                elif isinstance(exc, ConnectionRefusedError):
+                    reason = "сервер отклонил подключение"
+                else:
+                    reason = str(exc)
+                print(f"Ошибка связи ({stage}): {reason}. "
+                      "При следующем вводе клиент подключится заново.",
+                      file=sys.stderr, flush=True)
                 continue
             print(reply, flush=True)
+    finally:
+        if sock is not None:
+            sock.close()
 
 
 def main():
